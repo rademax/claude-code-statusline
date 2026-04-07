@@ -39,7 +39,7 @@ Add to `~/.claude/settings.json` and restart Claude Code:
 
 ## Requirements
 
-macOS, bash 3.2+, `jq` `curl` `awk` `python3`. Pro/Max subscription for the limits segment (without it the segment is silently hidden, the rest works).
+macOS today (Linux/Windows scaffolded — see Limitations). Bash 3.2+, `jq` `curl` `awk` `python3`. Pro/Max subscription for the limits segment (without it the segment is silently hidden, the rest works).
 
 ## Configuration
 
@@ -95,7 +95,9 @@ Most cost displays are green from `$0.01` to `$50.00` — a wasted color channel
 
 ## Limitations
 
-- macOS only (Keychain + BSD `stat`). Undocumented API may break. Segment order is fixed (edit the array at the bottom of the script to rearrange).
+- **macOS today; Linux/Windows scaffolded but not finished.** All OS-specific calls are isolated in two `os_*` shim functions at the top of `statusline.sh`. To finish the port, find where Claude Code stores its OAuth credentials on your platform and fill in `os_read_oauth_token`. PRs welcome — TODO blocks list the likely candidates.
+- Undocumented `api/oauth/usage` endpoint may break without notice.
+- Segment order is fixed (edit the array at the bottom of the script to rearrange).
 
 ## Contributing
 

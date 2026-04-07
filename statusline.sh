@@ -15,10 +15,11 @@
 # Tunables live in one block below. Visual-hierarchy rationale (DIM auxiliary,
 # utilization gradient, cost-as-signal) is documented in README.md.
 #
-# Platform:     macOS only (Keychain + BSD `stat`)
+# Platform:     macOS today (full support); Linux/Windows ready — only the
+#               two `os_*` shim functions below need a token-source impl
 # Bash:         3.2+ (works with /bin/bash on macOS)
-# Dependencies: jq, curl, awk, python3
-# Honors:       $NO_COLOR (https://no-color.org)
+# Dependencies: jq, curl, awk, python3 (+ `security` on macOS for Keychain)
+# Honors:       $NO_COLOR (https://no-color.org), $STATUSLINE_OS for override
 # Cache:        ${XDG_CACHE_HOME:-$HOME/.cache}/claude-code-statusline/
 # Quality:      shellcheck-clean, runs under `set -euo pipefail`
 # License:      MIT
@@ -26,16 +27,75 @@
 
 set -euo pipefail
 
+# ─── OS detection ──────────────────────────────────────────────────────────
+# Drives both the dependency preflight (security only on macOS) and the
+# os_* shim functions below. Override with STATUSLINE_OS=linux for testing.
+# BSDs and Solaris fall through to "unknown" today; if you add a branch for
+# them, note that BSD `stat` uses `-f %m` like macOS (share os_cache_mtime).
+case "${STATUSLINE_OS:-${OSTYPE:-}}" in
+    macos|darwin*)               STATUSLINE_OS="macos"   ;;
+    linux*)                      STATUSLINE_OS="linux"   ;;
+    msys*|cygwin*|mingw*|windows) STATUSLINE_OS="windows" ;;
+    *)                           STATUSLINE_OS="unknown" ;;
+esac
+
 # ─── Dependency preflight ──────────────────────────────────────────────────
-# If a dependency is missing, print the error inline so the user sees it
-# in Claude Code's statusline instead of a silently broken render.
-for _cmd in jq curl awk python3 security; do
+# If a required dep is missing, print the error inline so the user sees it
+# in Claude Code's statusline instead of a silently broken render. The list
+# is per-OS — `security` is macOS-only.
+_required="jq curl awk python3"
+[ "$STATUSLINE_OS" = "macos" ] && _required="$_required security"
+for _cmd in $_required; do
     if ! command -v "$_cmd" >/dev/null 2>&1; then
         printf 'statusline: missing dependency: %s' "$_cmd"
         exit 0
     fi
 done
-unset _cmd
+unset _cmd _required
+
+# ─── OS portability shim ───────────────────────────────────────────────────
+# Two functions abstract every OS-specific call. To port to Linux/Windows,
+# only these need a real implementation — the rest of the script is platform-
+# agnostic. Both must succeed silently (return empty on failure) so that a
+# missing token source degrades gracefully into a hidden limits segment.
+
+# os_cache_mtime FILE — print mtime as Unix epoch, empty on failure.
+os_cache_mtime() {
+    case "$STATUSLINE_OS" in
+        macos)         stat -f %m "$1" 2>/dev/null ;;
+        linux|windows) stat -c %Y "$1" 2>/dev/null ;;
+        *)             return 0 ;;
+    esac
+}
+
+# os_read_oauth_token — print Claude Code OAuth access token, empty on failure.
+os_read_oauth_token() {
+    case "$STATUSLINE_OS" in
+        macos)
+            security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null \
+                | python3 -c "import sys,json; print(json.load(sys.stdin)['claudeAiOauth']['accessToken'])" 2>/dev/null
+            ;;
+        linux)
+            # TODO(linux): research where Claude Code Linux stores credentials.
+            # Likely candidates to try (in order):
+            #   1. ${XDG_CONFIG_HOME:-$HOME/.config}/claude/credentials.json
+            #   2. ${XDG_DATA_HOME:-$HOME/.local/share}/claude/...
+            #   3. libsecret via `secret-tool lookup service "Claude Code-credentials"`
+            return 0
+            ;;
+        windows)
+            # TODO(windows): research where Claude Code Windows stores credentials.
+            # Likely candidates to try (in order):
+            #   1. Credential Manager via `cmdkey /list:Claude*` (or via PowerShell)
+            #   2. %APPDATA%/Claude/credentials.json (Roaming)
+            #   3. %LOCALAPPDATA%/Claude/...
+            return 0
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+}
 
 # ─── Tunables ──────────────────────────────────────────────────────────────
 # All user-facing thresholds live here. Adjust to taste — no other place in
@@ -172,8 +232,7 @@ USAGE_CACHE_FILE="$CACHE_DIR/usage.json"
 
 fetch_usage() {
     local token
-    token=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null \
-        | python3 -c "import sys,json; print(json.load(sys.stdin)['claudeAiOauth']['accessToken'])" 2>/dev/null) || return 0
+    token=$(os_read_oauth_token) || return 0
     [ -z "$token" ] && return 0
 
     # --max-time prevents the statusline from hanging on bad networks.
@@ -190,7 +249,10 @@ get_usage() {
     now=$(date +%s)
     cache_time=0
     if [ -f "$USAGE_CACHE_FILE" ]; then
-        cache_time=$(stat -f %m "$USAGE_CACHE_FILE" 2>/dev/null || echo 0)
+        # Empty fallback covers the `unknown` OS shim path, where the function
+        # exits 0 without printing — `$(...)` captures "" rather than failing.
+        cache_time=$(os_cache_mtime "$USAGE_CACHE_FILE" 2>/dev/null)
+        [ -z "$cache_time" ] && cache_time=0
     fi
 
     if [ $((now - cache_time)) -gt "$CACHE_TTL_SECONDS" ]; then
